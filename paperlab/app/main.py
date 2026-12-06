@@ -9,20 +9,28 @@ from PySide6.QtCore import Qt, QSettings
 from PySide6.QtGui import QAction, QKeySequence, QUndoStack
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QMainWindow, QMessageBox, QTabWidget, QLabel,
-    QInputDialog,
+    QInputDialog, QWidget, QVBoxLayout,
 )
 
 from ..core.autosave import AutoSaver
 from ..core.dataset import Dataset
 from ..core.project import Project, PF_EXT
+from ..core.worker import StatsWorker
 from ..io.readers import read_table
 from ..io.sav import read_sav, write_sav
 from ..io.writers import export_dataset
 from ..plot.export import export_graph
 from ..plot.model import Page, LayerSpec, PlotSpec, AxisSpec, P0_CHARTS
 from ..plot.render_mpl import render_page
+from ..stats.registry import all_procedures
+from ..stats.narrative import build_narrative
+from ..stats.procedures import (  # noqa: F401 导入即注册 9 个 P0 过程
+    descriptives, frequencies, crosstab, ttest, anova, correlation, regression,
+)
 from ..ui.worksheet import WorksheetView
+from ..ui.pivotview import PivotView
 from ..ui.dialogs.column_dialog import ColumnMetaDialog
+from ..ui.dialogs.proc_dialog import ProcedureDialog
 
 ORG = "PaperLab"
 APP_NAME = "PaperLab"
@@ -90,6 +98,11 @@ class MainWindow(QMainWindow):
         m_plot.addSeparator()
         self._act(m_plot, "导出当前图为 300dpi PNG…", "", self._export_plot_png)
 
+        m_analyze = bar.addMenu("分析(&A)")
+        for spec in all_procedures():
+            self._act(m_analyze, spec.name + "…", "",
+                      lambda checked=False, s=spec: self._run_procedure_dialog(s))
+
         m_help = bar.addMenu("帮助(&H)")
         self._act(m_help, "关于", "", self._about)
 
@@ -131,10 +144,16 @@ class MainWindow(QMainWindow):
         return view.dataset if view else None
 
     def _close_tab(self, index: int) -> None:
+        widget = self.tabs.widget(index)
+        # 输出表/图等非工作表标签页可直接关闭，不动数据集
+        if not isinstance(widget, WorksheetView):
+            self.tabs.removeTab(index)
+            return
         if len(self.project.datasets) <= 1:
             QMessageBox.information(self, "提示", "至少保留一张工作表。")
             return
-        del self.project.datasets[index]
+        ds_index = self.project.datasets.index(widget.dataset)
+        del self.project.datasets[ds_index]
         self.tabs.removeTab(index)
         self._mark_dirty()
         self._update_status()
@@ -322,6 +341,61 @@ class MainWindow(QMainWindow):
             page = Page.from_json(_json_dumps(raw))
             export_graph(ds, page, path, dpi=300)
             self.status_label.setText(f"图已导出（300 dpi）：{path}")
+
+    # ---- 统计分析 -------------------------------------------------
+    def _run_procedure_dialog(self, spec) -> None:
+        ds = self._current_dataset()
+        if ds is None:
+            QMessageBox.information(self, "提示", "请先打开一张数据表。")
+            return
+        dlg = ProcedureDialog(spec, ds, self)
+        if not dlg.exec():
+            return
+        try:
+            arguments = dlg.collect_arguments()
+        except ValueError as exc:
+            QMessageBox.warning(self, "参数不完整", str(exc))
+            return
+
+        worker = StatsWorker(self)
+        worker.started.connect(lambda k: self.status_label.setText(f"正在计算：{spec.name}…"))
+        worker.failed.connect(
+            lambda k, msg: QMessageBox.critical(self, "分析失败", msg))
+        worker.succeeded.connect(
+            lambda k, table, args, s=spec: self._show_procedure_output(s, table, args))
+        worker.finished.connect(lambda k: self._update_status())
+        worker.start(spec.key, ds, arguments)
+        # 挂到窗口属性上，防止局部变量被回收导致线程中断
+        self._stats_workers = getattr(self, "_stats_workers", [])
+        self._stats_workers.append(worker)
+        worker.finished.connect(lambda k, w=worker: self._reap_worker(w))
+
+    def _reap_worker(self, worker: StatsWorker) -> None:
+        workers = getattr(self, "_stats_workers", [])
+        if worker in workers:
+            workers.remove(worker)
+
+    def _show_procedure_output(self, spec, table, arguments: dict) -> None:
+        """输出标签页：PivotView 输出表 + 方法/结果文字解读。"""
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(8, 8, 8, 8)
+
+        narrative = build_narrative(spec.key, table, arguments)
+        text_label = QLabel(
+            f"<b>方法：</b>{narrative.method}<br><b>结果：</b>{narrative.result}")
+        text_label.setWordWrap(True)
+        text_label.setStyleSheet(
+            "background: #f5f7fa; border: 1px solid #dde3ec; padding: 8px;")
+
+        view = PivotView(table)
+        layout.addWidget(text_label)
+        layout.addWidget(view, stretch=1)
+
+        tab_title = f"{spec.name} — {table.title}"
+        self.tabs.addTab(host, tab_title)
+        self.tabs.setCurrentWidget(host)
+        self.status_label.setText(f"分析完成：{tab_title}")
 
     # ---- 最近文件 -------------------------------------------------
     def _refresh_recent_menu(self) -> None:

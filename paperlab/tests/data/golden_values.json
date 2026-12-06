@@ -1,0 +1,26 @@
+{
+  "seed": 20261206,
+  "n": 120,
+  "independent_t_gender": {
+    "n1": 64,
+    "n2": 56,
+    "mean1": 75.338203,
+    "mean2": 71.292732,
+    "levene_F": 0.690738,
+    "levene_p": 0.407592,
+    "t": 3.244432,
+    "df": 118.0,
+    "p": 0.001531,
+    "mean_diff": 4.045471
+  },
+  "anova_group": {
+    "F": 27.103477,
+    "p": 0.0,
+    "k": 3
+  },
+  "pearson_score_hours": {
+    "r": 0.192433,
+    "p": 0.035234
+  },
+  "spss_note": "SPSS_* 字段待真实 SPSS 对表回填；当前值为 scipy/statsmodels 独立计算基线"
+}
