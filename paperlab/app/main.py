@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from PySide6.QtCore import Qt, QSettings
 from PySide6.QtGui import QAction, QKeySequence, QUndoStack
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QMainWindow, QMessageBox, QTabWidget, QLabel,
-    QInputDialog, QWidget, QVBoxLayout,
+    QInputDialog, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
 )
 
 from ..core.autosave import AutoSaver
@@ -22,6 +23,7 @@ from ..io.writers import export_dataset
 from ..plot.export import export_graph
 from ..plot.model import Page, LayerSpec, PlotSpec, AxisSpec, P0_CHARTS
 from ..plot.render_mpl import render_page
+from ..report.assembler import ReportDraft
 from ..stats.registry import all_procedures
 from ..stats.narrative import build_narrative
 from ..stats.procedures import (  # noqa: F401 导入即注册 9 个 P0 过程
@@ -31,6 +33,7 @@ from ..ui.worksheet import WorksheetView
 from ..ui.pivotview import PivotView
 from ..ui.dialogs.column_dialog import ColumnMetaDialog
 from ..ui.dialogs.proc_dialog import ProcedureDialog
+from ..ui.dialogs.report_manager import ReportManagerDialog
 
 ORG = "PaperLab"
 APP_NAME = "PaperLab"
@@ -50,6 +53,8 @@ class MainWindow(QMainWindow):
         self.settings = QSettings(ORG, APP_NAME)
 
         self.project = Project()
+        # 报告草稿单例：分析结果与图统一收集到这里，顺序管理器负责编排导出
+        self.report_draft = ReportDraft(title="分析报告")
         self.tabs = QTabWidget(self)
         self.tabs.setTabsClosable(True)
         self.tabs.tabCloseRequested.connect(self._close_tab)
@@ -102,6 +107,13 @@ class MainWindow(QMainWindow):
         for spec in all_procedures():
             self._act(m_analyze, spec.name + "…", "",
                       lambda checked=False, s=spec: self._run_procedure_dialog(s))
+
+        m_report = bar.addMenu("报告(&R)")
+        self._act(m_report, "报告顺序管理器…", "", self._open_report_manager)
+        self._act(m_report, "把当前结果加入报告", "", self._add_current_output_to_report)
+        self._act(m_report, "把当前图加入报告…", "", self._add_figure_to_report)
+        self._act(m_report, "一键生成 Word 报告…", "", self._quick_export_docx)
+        self._act(m_report, "一键生成 PDF 报告…", "", self._quick_export_pdf)
 
         m_help = bar.addMenu("帮助(&H)")
         self._act(m_help, "关于", "", self._about)
@@ -376,7 +388,7 @@ class MainWindow(QMainWindow):
             workers.remove(worker)
 
     def _show_procedure_output(self, spec, table, arguments: dict) -> None:
-        """输出标签页：PivotView 输出表 + 方法/结果文字解读。"""
+        """输出标签页：PivotView 输出表 + 方法/结果文字解读 + 加入报告按钮。"""
         host = QWidget()
         layout = QVBoxLayout(host)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -388,14 +400,117 @@ class MainWindow(QMainWindow):
         text_label.setStyleSheet(
             "background: #f5f7fa; border: 1px solid #dde3ec; padding: 8px;")
 
+        top_row = QHBoxLayout()
+        btn_add = QPushButton("把本次结果加入报告")
+        btn_add.clicked.connect(
+            lambda: self._add_analysis_to_report(spec, table, arguments, btn_add))
+        top_row.addStretch(1)
+        top_row.addWidget(btn_add)
+
         view = PivotView(table)
         layout.addWidget(text_label)
+        layout.addLayout(top_row)
         layout.addWidget(view, stretch=1)
+
+        # 供"报告"菜单的"当前结果加入报告"取用
+        host.analysis_context = (spec, table, arguments)
 
         tab_title = f"{spec.name} — {table.title}"
         self.tabs.addTab(host, tab_title)
         self.tabs.setCurrentWidget(host)
         self.status_label.setText(f"分析完成：{tab_title}")
+
+    # ---- 报告 -----------------------------------------------------
+    def _add_analysis_to_report(self, spec, table, arguments: dict,
+                                button: QPushButton | None = None) -> None:
+        self.report_draft.add_analysis(
+            spec.key, spec.name, table, arguments)
+        msg = f"已加入报告：{table.title}（现共 {len(self.report_draft.items)} 项）"
+        self.status_label.setText(msg)
+        if button is not None:
+            button.setEnabled(False)
+            button.setText("已加入报告")
+
+    def _add_current_output_to_report(self) -> None:
+        widget = self.tabs.currentWidget()
+        context = getattr(widget, "analysis_context", None)
+        if context is None:
+            QMessageBox.information(self, "提示", "请先切换到某个统计结果标签页。")
+            return
+        spec, table, arguments = context
+        self._add_analysis_to_report(spec, table, arguments)
+
+    def _add_figure_to_report(self) -> None:
+        if not self.project.graphs:
+            QMessageBox.information(self, "提示", "请先在“绘图”里生成一张图。")
+            return
+        # 从工程保存的图里选一张，渲染为临时 PNG 后入报告
+        names = [g.get("name", f"Graph{i}") for i, g in enumerate(self.project.graphs)]
+        name, ok = QInputDialog.getItem(self, "选择图", "图：", names, 0, False)
+        if not ok:
+            return
+        raw = next(g for g in self.project.graphs
+                   if g.get("name") == name)
+        ds = self.project.datasets[0] if self.project.datasets else None
+        if ds is None:
+            QMessageBox.information(self, "提示", "没有可用的数据表来渲染图。")
+            return
+        import tempfile
+
+        page = Page.from_json(json.dumps(raw))
+        tmp = Path(tempfile.gettempdir()) / f"paperlab_report_{name}.png"
+        try:
+            export_graph(ds, page, tmp, dpi=300)
+        except Exception as exc:
+            QMessageBox.critical(self, "渲染失败", str(exc))
+            return
+        self.report_draft.add_figure(tmp, caption=name)
+        self.status_label.setText(f"图已加入报告：{name}")
+
+    def _open_report_manager(self) -> None:
+        dlg = ReportManagerDialog(self.report_draft, self)
+        dlg.exec()
+
+    def _quick_export_docx(self) -> None:
+        if not self.report_draft.items:
+            QMessageBox.information(self, "报告为空", "请先把分析结果或图加入报告。")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出 Word", f"{self.report_draft.title}.docx",
+            "Word 文档 (*.docx)")
+        if not path:
+            return
+        try:
+            out = self.report_draft.export_docx(Path(path))
+        except Exception as exc:
+            QMessageBox.critical(self, "导出失败", str(exc))
+            return
+        self.status_label.setText(f"Word 报告已生成：{out}")
+        QMessageBox.information(self, "导出完成", f"已生成：\n{out}")
+
+    def _quick_export_pdf(self) -> None:
+        if not self.report_draft.items:
+            QMessageBox.information(self, "报告为空", "请先把分析结果或图加入报告。")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出 PDF", f"{self.report_draft.title}.pdf",
+            "PDF 文档 (*.pdf)")
+        if not path:
+            return
+        try:
+            docx_path, pdf_path = self.report_draft.export_pdf(Path(path))
+        except Exception as exc:
+            from ..bridge.word_com import WordNotAvailableError
+
+            if isinstance(exc, WordNotAvailableError):
+                QMessageBox.warning(self, "PDF 不可用",
+                                    f"{exc}\n已保留 Word 文档，请在 Word 中另存 PDF。")
+            else:
+                QMessageBox.critical(self, "导出失败", str(exc))
+            return
+        self.status_label.setText(f"PDF 报告已生成：{pdf_path}")
+        QMessageBox.information(
+            self, "导出完成", f"已生成：\n{pdf_path}\n（同时保留 {docx_path.name}）")
 
     # ---- 最近文件 -------------------------------------------------
     def _refresh_recent_menu(self) -> None:
