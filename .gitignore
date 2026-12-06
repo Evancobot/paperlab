@@ -18,4 +18,7 @@ venv/
 # 打包产物
 build/
 dist/
+installer/
 *.spec
+# packaging 下的 spec 是版本化的打包配置，需要入库
+!packaging/*.spec

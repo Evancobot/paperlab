@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSettings
-from PySide6.QtGui import QAction, QKeySequence, QUndoStack
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QUndoStack
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QMainWindow, QMessageBox, QTabWidget, QLabel,
     QInputDialog, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
@@ -16,7 +18,9 @@ from PySide6.QtWidgets import (
 from ..core.autosave import AutoSaver
 from ..core.dataset import Dataset
 from ..core.project import Project, PF_EXT
+from ..core.runtime import resource_path, setup_logging, log_file_path
 from ..core.worker import StatsWorker
+from .onboarding import OnboardingWizard, should_show_onboarding
 from ..io.readers import read_table
 from ..io.sav import read_sav, write_sav
 from ..io.writers import export_dataset
@@ -116,6 +120,8 @@ class MainWindow(QMainWindow):
         self._act(m_report, "一键生成 PDF 报告…", "", self._quick_export_pdf)
 
         m_help = bar.addMenu("帮助(&H)")
+        self._act(m_help, "首启引导…", "", self._show_onboarding)
+        self._act(m_help, "打开日志文件", "", self._open_log_file)
         self._act(m_help, "关于", "", self._about)
 
     def _act(self, menu, text: str, shortcut, slot) -> QAction:
@@ -552,6 +558,17 @@ class MainWindow(QMainWindow):
             f"PaperLab {__version__}\n本地论文工作台：Origin 成图 + SPSS 统计的工作流等价实现。\n"
             "壳统一界面，元数据统一语义，内置引擎保底，Origin/SPSS 可选增强。")
 
+    def _show_onboarding(self) -> None:
+        wizard = OnboardingWizard(self.settings, self)
+        wizard.exec()
+        wizard.mark_done()
+
+    def _open_log_file(self) -> None:
+        path = log_file_path()
+        QMessageBox.information(
+            self, "日志文件",
+            f"运行日志（按天滚动，保留 14 天）：\n{path}")
+
     def closeEvent(self, event) -> None:
         self._autosaver.flush()
         super().closeEvent(event)
@@ -570,9 +587,76 @@ def _json_dumps(obj: dict) -> str:
 
 
 def run() -> int:
+    if "--selftest" in sys.argv:
+        return run_self_test()
+
+    log_path = setup_logging()
+    logging.getLogger(__name__).info("PaperLab 启动")
+
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(ORG)
+    icon_path = resource_path("resources", "app.ico")
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
+
     win = MainWindow()
     win.show()
+
+    if should_show_onboarding(win.settings):
+        wizard = OnboardingWizard(win.settings, win)
+        wizard.exec()
+        wizard.mark_done()
+        logging.getLogger(__name__).info("已完成首启引导，日志：%s", log_path)
+
     return app.exec()
+
+
+def run_self_test() -> int:
+    """打包后的冒烟自检：不弹窗，跑通数据→统计→出图→Word 主链路。
+
+    供安装包/产物验证用（PaperLab.exe --selftest），成功返回 0。
+    """
+    import numpy as np
+    import pandas as pd
+
+    from ..core.dataset import Dataset
+    from ..plot.model import Page, LayerSpec, PlotSpec, AxisSpec
+    from ..plot.render_mpl import render_page
+    from ..report.assembler import ReportDraft
+    from ..stats.registry import run_procedure
+    from ..stats.procedures import (  # noqa: F401 导入即注册
+        descriptives, frequencies, crosstab, ttest, anova, correlation, regression,
+    )
+
+    log = logging.getLogger("paperlab.selftest")
+    setup_logging()
+    rng = np.random.default_rng(20261206)
+    df = pd.DataFrame({
+        "score": rng.normal(70, 8, 60),
+        "hours": rng.uniform(1, 15, 60),
+        "group": rng.choice(["A", "B"], 60),
+    })
+    ds = Dataset.from_dataframe(df, "SelfTest")
+
+    table = run_procedure("descriptives", ds, {"variables": ["score", "hours"]})
+    assert len(table.rows) == 3, "描述统计应返回表头 + 2 个变量行"
+    log.info("自检：统计过程通过（%d 行）", len(table.rows))
+
+    page = Page(layers=[LayerSpec(
+        x_axis=AxisSpec(label="hours"),
+        y_axis=AxisSpec(label="score"),
+        plots=[PlotSpec(chart="scatter", x="hours", y="score")])])
+    fig = render_page(ds, page)
+    assert fig is not None
+    log.info("自检：matplotlib 出图通过")
+
+    draft = ReportDraft(title="自检报告")
+    draft.add_analysis("descriptives", "描述统计", table, {"variables": ["score", "hours"]})
+    out_dir = Path(tempfile.gettempdir()) / "paperlab_selftest"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    docx = draft.export_docx(out_dir / "selftest.docx")
+    assert docx.exists() and docx.stat().st_size > 5000
+    log.info("自检：Word 出稿通过（%d 字节）", docx.stat().st_size)
+    print("SELFTEST OK")
+    return 0
