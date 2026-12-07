@@ -7,3 +7,4 @@ from . import ttest  # noqa: F401
 from . import anova  # noqa: F401
 from . import correlation  # noqa: F401
 from . import regression  # noqa: F401
+from . import normality  # noqa: F401

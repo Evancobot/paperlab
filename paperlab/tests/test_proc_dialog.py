@@ -26,7 +26,7 @@ class TestProcedureDialog(unittest.TestCase):
         self.ds = build_verify_dataset()
 
     def test_every_registered_procedure_builds_dialog(self):
-        """9 个过程的 schema 都要能无异常生成对话框。"""
+        """全部过程的 schema 都要能无异常生成对话框。"""
         for spec in all_procedures():
             with self.subTest(key=spec.key):
                 dlg = ProcedureDialog(spec, self.ds)

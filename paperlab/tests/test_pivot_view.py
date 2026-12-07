@@ -68,7 +68,7 @@ class TestPivotView(unittest.TestCase):
         self.assertEqual(view._grid.columnSpan(3, 0), 1)
 
     def test_render_real_procedure_outputs(self):
-        """9 过程里挑 3 个代表性输出，确保真实表结构不炸渲染。"""
+        """过程里挑 3 个代表性输出，确保真实表结构不炸渲染。"""
         ds = build_verify_dataset()
         cases = [
             ("ttest_independent", {

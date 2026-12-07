@@ -156,6 +156,29 @@ def _regression(table: PivotTable, args: dict) -> Narrative:
                      f"p{_p(p)}，{verdict}。")
 
 
+def _normality(table: PivotTable, args: dict) -> Narrative:
+    method = ("采用 Shapiro-Wilk 检验与单样本 Kolmogorov-Smirnov 检验考察各变量的正态性，"
+              "以 p<0.05 为拒绝正态分布原假设的判据。")
+    parts = []
+    for row in table.rows[1:]:
+        name, n = row[0].text, row[1].text
+        sw_p, ks_p = row[4].text, row[7].text
+        if sw_p == "—":
+            parts.append(
+                f"{name}（N={n}）样本量超出 Shapiro-Wilk 适用范围，"
+                + ("不满足" if _sig(ks_p) else "满足")
+                + f"正态性（K-S p{_p(ks_p)}）"
+            )
+            continue
+        normal = not _sig(sw_p) and not _sig(ks_p)
+        parts.append(
+            f"{name}（N={n}）"
+            + ("满足" if normal else "不满足")
+            + f"正态性（Shapiro-Wilk p{_p(sw_p)}，K-S p{_p(ks_p)}）"
+        )
+    return Narrative(method, "；".join(parts) + "。")
+
+
 def _fmt_df(df_text: str) -> str:
     """整数自由度去掉 .0。"""
     val = float(df_text)
@@ -172,4 +195,5 @@ _HANDLERS = {
     "one_way_anova": _anova,
     "correlation": _correlation,
     "linear_regression": _regression,
+    "normality": _normality,
 }

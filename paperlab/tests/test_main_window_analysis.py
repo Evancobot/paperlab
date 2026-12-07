@@ -1,4 +1,4 @@
-"""主窗口分析闭环：分析菜单注册 9 过程，输出表标签页可创建并渲染。
+"""主窗口分析闭环：分析菜单注册全部统计过程，输出表标签页可创建并渲染。
 
 对话框需要人工点击，这里直接调用输出方法与底层接线，验证非 UI 交互部分。
 """
@@ -48,7 +48,7 @@ class TestMainWindowAnalysis(unittest.TestCase):
         analyze = next(m for m in self.win.menuBar().findChildren(QMenu)
                        if "分析" in m.title())
         actions = [a.text() for a in analyze.actions()]
-        # 9 个 P0 过程全部进菜单，且每个带省略号表示弹对话框
+        # 全部注册过程进菜单，且每个带省略号表示弹对话框
         self.assertEqual(len(actions), len(all_procedures()))
         self.assertTrue(all(t.endswith("…") for t in actions))
         for spec in all_procedures():

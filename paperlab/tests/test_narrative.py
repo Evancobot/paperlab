@@ -1,4 +1,4 @@
-"""narrative 文字解读测试：9 个 P0 过程都要产出非空"方法/结果"段落。
+"""narrative 文字解读测试：全部注册过程都要产出非空"方法/结果"段落。
 
 重点守住 PivotTable 行列索引约定——过程表结构调整时这里会先失败。
 """
@@ -11,11 +11,12 @@ import unittest
 from paperlab.stats.golden import build_verify_dataset
 from paperlab.stats.procedures import (  # noqa: F401 导入即注册
     descriptives, frequencies, crosstab, ttest, anova, correlation, regression,
+    normality,
 )
 from paperlab.stats.registry import run_procedure
 from paperlab.stats.narrative import build_narrative, Narrative
 
-# (过程 key, 过程参数) 覆盖全部 9 个注册过程
+# (过程 key, 过程参数) 覆盖全部注册过程
 CASES = [
     ("descriptives", {"variables": ["score", "hours"]}),
     ("frequencies", {"variable": "group"}),
@@ -33,6 +34,7 @@ CASES = [
     ("linear_regression", {
         "dependent": "score", "independents": ["hours", "satisfaction"],
     }),
+    ("normality", {"variables": ["score", "hours"]}),
 ]
 
 
